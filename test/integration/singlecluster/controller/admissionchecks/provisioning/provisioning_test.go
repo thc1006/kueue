@@ -1739,6 +1739,40 @@ var _ = ginkgo.Describe("Provisioning", ginkgo.Label("controller:provisioning", 
 			})
 		})
 
+		ginkgo.It("Should replace a ProvisioningRequest in progress whose PodSets were merged differently", func() {
+			var staleRequest *autoscaling.ProvisioningRequest
+			ginkgo.By("Creating a request that keeps the PodSets apart, as an earlier merge did", func() {
+				gomega.Expect(k8sClient.Get(ctx, wlKey, &updatedWl)).To(gomega.Succeed())
+				staleRequest = utiltestingapi.MakeProvisioningRequest(provReqKey.Name, provReqKey.Namespace).
+					Label(constants.ManagedByKueueLabelKey, constants.ManagedByKueueLabelValue).
+					OwnerReference(kueue.SchemeGroupVersion.WithKind("Workload"), updatedWl.Name, string(updatedWl.UID)).
+					PodSet("ppt-"+provReqKey.Name+"-master", 1).
+					PodSet("ppt-"+provReqKey.Name+"-worker", 2).
+					ProvisioningClass("provisioning-class").
+					Obj()
+				behavioral.MustCreate(ctx, k8sClient, staleRequest)
+			})
+
+			ginkgo.By("Setting the quota reservation to the workload", func() {
+				integration.SetQuotaReservation(ctx, k8sClient, wlKey, admission)
+			})
+
+			ginkgo.By("Checking that the request is replaced by one with the merged PodSet", func() {
+				gomega.Eventually(func(g gomega.Gomega) {
+					requests := &autoscaling.ProvisioningRequestList{}
+					g.Expect(k8sClient.List(ctx, requests, client.InNamespace(ns.Name))).To(gomega.Succeed())
+					g.Expect(requests.Items).To(gomega.HaveLen(1))
+					g.Expect(requests.Items[0].UID).NotTo(gomega.Equal(staleRequest.UID))
+					g.Expect(requests.Items[0].Spec.PodSets).To(gomega.HaveLen(1))
+					g.Expect(requests.Items[0].Spec.PodSets[0].Count).To(gomega.Equal(int32(3)))
+				}, behavioral.Timeout, behavioral.Interval).Should(gomega.Succeed())
+			})
+
+			ginkgo.By("Removing the quota reservation from the workload", func() {
+				integration.SetQuotaReservation(ctx, k8sClient, wlKey, nil)
+			})
+		})
+
 		expectNodeSelector := func(podSet autoscaling.PodSet, want map[string]string) {
 			ginkgo.GinkgoHelper()
 			template := &corev1.PodTemplate{}
